@@ -25,13 +25,20 @@ jobs:
             build-essential pkg-config libx11-dev libxext-dev libxinerama-dev \
             libxrandr-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev \
             libudev-dev libasound2-dev libpulse-dev libfreetype6-dev \
-            libxxf86vm-dev libgbm-dev zlib1g-dev libdrm-dev libvulkan-dev
+            libxxf86vm-dev libgbm-dev zlib1g-dev libdrm-dev libvulkan-dev \
+            libsdl2-dev libxv-dev libcaca-dev libsixel-dev \
+            libwayland-dev wayland-protocols libwayland-bin
 
       - name: Configure
         run: |
-          ./configure --disable-ffmpeg --disable-qt --disable-sdl --disable-sdl2 \
-            --disable-opengl1 --enable-vulkan --enable-pix16
-          grep -q '^HAVE_VULKAN = 1' config.mk || { echo "::error::Vulkan was not enabled"; exit 1; }
+          ./configure --disable-ffmpeg --disable-qt --disable-sdl --enable-sdl2 \
+            --enable-opengl1 --enable-vulkan --enable-wayland --enable-xvideo \
+            --enable-xshm --enable-plain_drm --enable-caca --enable-sixel \
+            --enable-network_video --enable-pix16
+          for f in VULKAN OPENGL OPENGL_CORE OPENGL1 SDL2 WAYLAND XVIDEO XSHM \
+                   PLAIN_DRM CACA SIXEL NETWORK_VIDEO; do
+            grep -q "^HAVE_$f = 1" config.mk || { echo "::error::HAVE_$f was not enabled"; exit 1; }
+          done
 
       - name: Build
         run: |
