@@ -343,6 +343,8 @@ struct pix16_art
    char *name;
    uint16_t *px;              /* converted pixels */
    uint8_t *mask;             /* 1 = opaque */
+   uint8_t *shine;            /* 1 = the glint crosses it; NULL: all opaque */
+   uint32_t *argb;            /* "@" art only: source colours */
    unsigned w, h;             /* 0 = no file */
 };
 
@@ -557,6 +559,7 @@ typedef struct
    bool glove_valid;
    bool text_shadow;          /* draw 1px drop shadow under text */
    bool qm_full;              /* Start pressed: RetroArch's full Quick Menu */
+   bool qm_shaders;           /* the shader list was opened from SHADERS */
    bool qm_slot_valid;
    bool quit_confirm;         /* "Are you sure you want to quit?" showing */
    bool confirm_exit;         /* ...it is the EXIT (close RetroArch) one */
@@ -595,6 +598,7 @@ enum pix16_qm_row
    PIX16_QM_QUIT,
    PIX16_QM_SAVE,
    PIX16_QM_LOAD,
+   PIX16_QM_SHADERS,
    PIX16_QM_ROWS
 };
 
@@ -2122,6 +2126,8 @@ static void pix16_art_free_all(pix16_t *pix)
       free(pix->arts[i].name);
       free(pix->arts[i].px);
       free(pix->arts[i].mask);
+      free(pix->arts[i].shine);
+      free(pix->arts[i].argb);
    }
    free(pix->arts);
    pix->arts      = NULL;
@@ -2210,6 +2216,41 @@ static const char *pix16_name_of(const char *playlist);
 static void pix16_order_refresh(pix16_t *pix);
 static const char *pix16_icon_of(const char *playlist);
 
+/* assets/pix16/<name>_shine.png: light where the title glint runs,
+ * dark on the plate behind the artwork */
+static void pix16_art_load_shine(struct pix16_art *art, const char *name)
+{
+   struct texture_image ti;
+   char base[NAME_MAX_LENGTH];
+   char *path;
+   size_t i, n = (size_t)art->w * art->h;
+
+   strlcpy(base, name, sizeof(base));
+   strlcat(base, "_shine", sizeof(base));
+   if (!(path = pix16_asset_path(NULL, base, ".png")))
+      return;
+   memset(&ti, 0, sizeof(ti));
+   ti.supports_rgba = false;
+   if (     !string_is_empty(path) && path_is_valid(path)
+         && image_texture_load(&ti, path)
+         && ti.pixels && !ti.pix10 && !ti.fp16
+         && ti.width == art->w && ti.height == art->h
+         && (art->shine = (uint8_t*)malloc(n)))
+   {
+      for (i = 0; i < n; i++)
+      {
+         uint32_t c = ti.pixels[i];
+         unsigned l = (((c >> 16) & 0xFF) * 77
+                     + ((c >>  8) & 0xFF) * 150
+                     + ( c        & 0xFF) * 29) >> 8;
+         art->shine[i] = art->mask[i]
+            && ((c >> 24) & 0xFF) >= 0x80 && l >= 0x80;
+      }
+   }
+   image_texture_free(&ti);
+   free(path);
+}
+
 static const struct pix16_art *pix16_art_get(pix16_t *pix,
       const char *playlist_base)
 {
@@ -2292,7 +2333,8 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
       n         = (size_t)ti.width * ti.height;
       art->px   = (uint16_t*)malloc(n * sizeof(uint16_t));
       art->mask = (uint8_t*)malloc(n);
-      ok        = art->px && art->mask;
+      art->argb = (uint32_t*)malloc(n * sizeof(uint32_t));
+      ok        = art->px && art->mask && art->argb;
       if (ok)
       {
          for (i = 0; i < n; i++)
@@ -2300,9 +2342,11 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
             uint32_t c   = ti.pixels[i];
             art->mask[i] = ((c >> 24) & 0xFF) >= 0x80;
             art->px[i]   = pix->conv(c | 0xFF000000);
+            art->argb[i] = c | 0xFF000000;
          }
          art->w = ti.width;
          art->h = ti.height;
+         pix16_art_load_shine(art, playlist_base + 1);
       }
    }
    image_texture_free(&ti);
@@ -2310,8 +2354,12 @@ static const struct pix16_art *pix16_art_get(pix16_t *pix,
    {
       free(art->px);
       free(art->mask);
-      art->px   = NULL;
-      art->mask = NULL;
+      free(art->shine);
+      free(art->argb);
+      art->px    = NULL;
+      art->mask  = NULL;
+      art->shine = NULL;
+      art->argb  = NULL;
       return NULL;
    }
    return art;
@@ -4287,7 +4335,7 @@ static void pix16_order_fill(pix16_t *pix)
             strlcpy(lb, pix->order_label[b], sizeof(lb));
             pix->order_map[b]   = pix->order_map[b - 1];
             pix->order_state[b] = pix->order_state[b - 1];
-            strlcpy(pix->order_label[b], pix->order_label[b - 1],
+            memmove(pix->order_label[b], pix->order_label[b - 1],
                   sizeof(pix->order_label[b]));
             pix->order_map[b - 1]   = mi;
             pix->order_state[b - 1] = st;
@@ -6242,10 +6290,31 @@ static void pix16_pause_refresh_slot(pix16_t *pix)
    pix->qm_slot_valid = true;
 }
 
+/* The Quick Menu's own test for listing Shaders */
+static bool pix16_shaders_available(void)
+{
+#if defined(HAVE_SHADERPIPELINE)
+   settings_t *settings = config_get_ptr();
+   gfx_ctx_flags_t flags;
+   flags.flags = 0;
+   video_context_driver_get_flags(&flags);
+   if (settings && settings->bools.kiosk_mode_enable)
+      return false;
+   return BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_SLANG)
+       || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_GLSL)
+       || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_CG)
+       || BIT32_GET(flags.flags, GFX_CTX_FLAGS_SHADERS_HLSL);
+#else
+   return false;
+#endif
+}
+
 static bool pix16_pause_row_enabled(const pix16_t *pix, unsigned row)
 {
    if (row == PIX16_QM_LOAD)
       return pix->qm_slot != PIX16_SLOT_NONE;
+   if (row == PIX16_QM_SHADERS)
+      return pix16_shaders_available();
    return true;
 }
 
@@ -6364,7 +6433,8 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
 {
    static const enum msg_hash_enums labels[PIX16_QM_ROWS] = {
       MSG_PIX16_RESUME_GAME, MSG_PIX16_QUIT_GAME,
-      MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE
+      MSG_PIX16_SAVE_STATE,  MSG_PIX16_LOAD_STATE,
+      MSG_PIX16_SHADERS
    };
    char title[NAME_MAX_LENGTH];
    char slot_txt[16];
@@ -6483,6 +6553,16 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
          settings->ints.state_slot = pix->qm_slot;
          command_event(CMD_EVENT_LOAD_STATE, NULL);
          command_event(CMD_EVENT_RESUME, NULL);
+         break;
+      case PIX16_QM_SHADERS:
+         if (!pix16_shaders_available())
+            return;
+         pix->qm_full    = true;
+         pix->qm_shaders = true;
+         generic_action_ok_displaylist_push(
+               msg_hash_to_str(MENU_ENUM_LABEL_VALUE_SHADER_OPTIONS), NULL,
+               MENU_ENUM_LABEL_SHADER_OPTIONS_STR, MENU_SETTING_ACTION, 0, 0,
+               ACTION_OK_DL_PUSH_DEFAULT);
          break;
    }
    pix->flags |= PIX16_FLAG_FORCE_REDRAW;
@@ -7245,21 +7325,45 @@ static void pix16_starfield(pix16_t *pix, retro_time_t now_ms)
    }
 }
 
-/* A diagonal glint sweeping across the logo every few seconds */
+/* 1:1, so the glint lines up (pix16_art_draw fits sprites to a tile) */
+static void pix16_logo_draw(pix16_t *pix, const struct pix16_art *art,
+      int lx, int ly)
+{
+   int x, y;
+   for (y = 0; y < (int)art->h; y++)
+   {
+      int py = ly + y;
+      if (py < pix->clip_y0 || py >= pix->clip_y1)
+         continue;
+      for (x = 0; x < (int)art->w; x++)
+      {
+         size_t si = (size_t)y * art->w + x;
+         int    px = lx + x;
+         if (px < pix->clip_x0 || px >= pix->clip_x1 || !art->mask[si])
+            continue;
+         pix->fb[py * PIX16_FB_WIDTH + px] = art->px[si];
+      }
+   }
+}
+
+/* A glint sweeping across the logo's artwork every few seconds */
 #define PIX16_SHINE_EVERY_MS 3600
-#define PIX16_SHINE_MS       680
+#define PIX16_SHINE_MS        760
+#define PIX16_SHINE_HALF        7   /* half the band's width, in pixels */
 static void pix16_logo_shine(pix16_t *pix, const struct pix16_art *art,
       int lx, int ly, int ms)
 {
+   const uint8_t *on = art->shine ? art->shine : art->mask;
    int ph = ms % PIX16_SHINE_EVERY_MS;
    int w  = (int)art->w, h = (int)art->h;
-   int span, pos, x, y;
-   uint16_t core = pix->conv(0xFFFFFFFF);
-   uint16_t edge = pix->conv(0xFFC8DCFF);
-   if (ms < 400 || ph >= PIX16_SHINE_MS)
+   int span, pos, x, y, t;
+   if (ms < 400 || ph >= PIX16_SHINE_MS || !art->argb)
       return;
-   span = w + h + 24;                      /* the band travels x + y */
-   pos  = -12 + span * ph / PIX16_SHINE_MS;
+   /* smoothstep, 0..1024 */
+   t    = ph * 1024 / PIX16_SHINE_MS;
+   t    = (((t * t) >> 10) * (3072 - 2 * t)) >> 10;
+   span = w + h / 2 + 4 * PIX16_SHINE_HALF;
+   pos  = -2 * PIX16_SHINE_HALF + span * t / 1024;
    for (y = 0; y < h; y++)
    {
       int py = ly + y;
@@ -7267,18 +7371,34 @@ static void pix16_logo_shine(pix16_t *pix, const struct pix16_art *art,
          continue;
       for (x = 0; x < w; x++)
       {
-         int d = x + y - pos, px = lx + x;
-         if (d < -6 || d > 6 || !art->mask[(size_t)y * art->w + x])
+         size_t   si = (size_t)y * art->w + x;
+         int      d  = x + y / 2 - pos, ad = d < 0 ? -d : d;
+         int      px = lx + x;
+         unsigned amt;
+         if (ad > PIX16_SHINE_HALF || !on[si])
             continue;
          if (px < pix->clip_x0 || px >= pix->clip_x1)
             continue;
-         /* white core, pale band, dithered fringe */
-         if (d >= -1 && d <= 1)
-            pix->fb[py * PIX16_FB_WIDTH + px] = core;
-         else if (d >= -3 && d <= 3)
-            pix->fb[py * PIX16_FB_WIDTH + px] = edge;
+         if (ad <= 1)
+            amt = 230;                              /* white core */
+         else if (ad <= PIX16_SHINE_HALF / 2)
+            amt = 150;                              /* bright band */
          else if (((x ^ y) & 1) == 0)
-            pix->fb[py * PIX16_FB_WIDTH + px] = edge;
+            amt = 80;                               /* dithered fringe */
+         else
+            continue;
+         {
+            uint32_t c = art->argb[si];
+            unsigned l = (((c >> 16) & 0xFF) * 77
+                        + ((c >>  8) & 0xFF) * 150
+                        + ( c        & 0xFF) * 29) >> 8;
+            /* white can't get lighter: pale blue there instead */
+            if (l >= 200)
+               c = amt >= 230 ? 0xFFFFFFFFu : 0xFFC8DCFFu;
+            else
+               c = pix16_lighten(c, amt);
+            pix->fb[py * PIX16_FB_WIDTH + px] = pix->conv(c);
+         }
       }
    }
 }
@@ -7312,7 +7432,7 @@ static void pix16_draw_logo_screen(pix16_t *pix, int ms)
 
    if (logo)
    {
-      pix16_art_draw(pix, logo, lx, ly, lw, lh);
+      pix16_logo_draw(pix, logo, lx, ly);
       if (ms >= PIX16_LOGO_DROP_MS)
          pix16_logo_shine(pix, logo, lx, ly, ms - PIX16_LOGO_DROP_MS);
    }
@@ -10026,6 +10146,7 @@ static void pix16_toggle(void *userdata, bool menu_on)
       pix->flags        |= PIX16_FLAG_FORCE_REDRAW;
       /* each time the menu opens in a game: the pause window, on RESUME */
       pix->qm_full       = false;
+      pix->qm_shaders    = false;
       pix->qm_sel        = PIX16_QM_RESUME;
       pix->qm_slot_valid = false;
       pix->qm_status[0]  = '\0';
@@ -10491,13 +10612,29 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
    if (pix16_pause_active(pix) && pix16_pause_input(pix, action))
       return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
 
+   /* B in the list SHADERS opened: back to the pause window */
+   if (     pix && pix->qm_shaders && action == MENU_ACTION_CANCEL)
+   {
+      file_list_t *stack = pix16_menu_stack();
+      if (     stack && stack->size
+            && stack->list[stack->size - 1].label
+            && string_is_equal(stack->list[stack->size - 1].label,
+               MENU_ENUM_LABEL_SHADER_OPTIONS_STR))
+      {
+         pix->qm_full    = false;
+         pix->qm_shaders = false;
+         pix->flags     |= PIX16_FLAG_FORCE_REDRAW;
+      }
+   }
+
    /* B at the top of RetroArch's full Quick Menu: back to the pause
     * window instead of out to the main menu */
    if (     pix && pix->qm_full && action == MENU_ACTION_CANCEL
          && menu_is_running_quick_menu())
    {
-      pix->qm_full = false;
-      pix->flags  |= PIX16_FLAG_FORCE_REDRAW;
+      pix->qm_full    = false;
+      pix->qm_shaders = false;
+      pix->flags     |= PIX16_FLAG_FORCE_REDRAW;
       pix16_sfx(PIX16_SFX_BACK);
       return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
    }
