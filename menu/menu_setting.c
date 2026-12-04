@@ -5951,6 +5951,40 @@ static size_t setting_get_string_representation_uint_pix16_background(
    return 0;
 }
 
+static size_t setting_get_string_representation_uint_pix16_seasons(
+      rarch_setting_t *setting, char *s, size_t len)
+{
+   if (setting)
+   {
+      switch (*setting->value.target.unsigned_integer)
+      {
+         case PIX16_SEASONS_OFF:
+            return strlcpy(s, msg_hash_to_str(MENU_ENUM_LABEL_VALUE_OFF), len);
+         case PIX16_SEASONS_AUTO:
+            return strlcpy(s,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PIX16_SEASONS_AUTO),
+                  len);
+         case PIX16_SEASONS_WINTER:
+            return strlcpy(s,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PIX16_SEASONS_WINTER),
+                  len);
+         case PIX16_SEASONS_SPRING:
+            return strlcpy(s,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PIX16_SEASONS_SPRING),
+                  len);
+         case PIX16_SEASONS_SUMMER:
+            return strlcpy(s,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PIX16_SEASONS_SUMMER),
+                  len);
+         case PIX16_SEASONS_AUTUMN:
+            return strlcpy(s,
+                  msg_hash_to_str(MENU_ENUM_LABEL_VALUE_PIX16_SEASONS_AUTUMN),
+                  len);
+      }
+   }
+   return 0;
+}
+
 static size_t setting_get_string_representation_uint_pix16_palette(
       rarch_setting_t *setting, char *s, size_t len)
 {

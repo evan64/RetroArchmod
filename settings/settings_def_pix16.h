@@ -70,6 +70,15 @@ S_UINT_EX(menu_pix16_background, MENU_PIX16_BACKGROUND,
 /* The configuration row lives under defined(HAVE_MENU) && defined(HAVE_PIX16); other passes are
  * unaffected. */
 #if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && defined(HAVE_PIX16))
+S_UINT_EX(menu_pix16_seasons, MENU_PIX16_SEASONS,
+      "menu_pix16_seasons",
+      DEFAULT_PIX16_SEASONS, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, PIX16_SEASONS_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_pix16_seasons, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,
+      "Seasonal Effects",
+      "Snow, petals, fireflies or leaves drifting over the menu, and touches for the holidays. Automatic follows the calendar.")
+#endif
+/* The configuration row lives under defined(HAVE_MENU) && defined(HAVE_PIX16); other passes are
+ * unaffected. */
+#if !defined(SETTINGS_DEF_CONFIG_PASS) || (defined(HAVE_MENU) && defined(HAVE_PIX16))
 S_UINT_EX(menu_pix16_palette, MENU_PIX16_PALETTE,
       "menu_pix16_palette",
       DEFAULT_PIX16_PALETTE, SD_FLAG_NONE, SDESC_RANGE_MINMAX, 0, 0, PIX16_PALETTE_LAST-1, 1, 0, setting_action_ok_uint, setting_get_string_representation_uint_pix16_palette, NULL, NULL, NULL, NULL, ST_UI_TYPE_UINT_COMBOBOX,

@@ -581,6 +581,52 @@ typedef struct
    bool boot_counted;
    bool cnt_done;
    bool keys;                 /* no pad connected: show keyboard keys */
+
+   /* charm effects (JRPG theme, Reduced Motion off) */
+   retro_time_t ch_input_t0;  /* last button */
+   retro_time_t ch_press_t0;  /* OK: the glove pokes */
+   retro_time_t ch_shake_t0;  /* nothing to do: the glove shakes */
+   retro_time_t ch_sel_t0;    /* a new system chosen: its tile hops */
+   retro_time_t ch_startle_t0;
+   retro_time_t ch_msg_t0;
+   retro_time_t ch_load_t0;
+   size_t ch_sel_idx;
+   uint32_t ch_msg_hash;
+   uint32_t ch_tint;
+   unsigned ch_tint_amt;
+   int ch_tod;                /* time-of-day step the colours have */
+   int ch_hour, ch_month;
+   int ch_type_left;          /* glyphs a typing message box has left */
+   int ch_trail_x[2], ch_trail_y[2];
+   int ch_mascot_x, ch_startle_x;
+   int ch_load_slot;
+   retro_time_t ch_tick_t;
+   retro_time_t ch_launch_t0; /* launch ceremony, then the game starts */
+   retro_time_t ch_welcome_t0;
+   retro_time_t ch_bounce_t0;
+   retro_time_t ch_val_t0;
+   retro_time_t ch_attract_t;
+   retro_time_t ch_secret_t0;
+   retro_time_t ch_boot_t;    /* when the menu came up, for timed events */
+   uint32_t ch_world;         /* the open system's colour */
+   uint32_t ch_val_key;
+   size_t ch_launch_idx;
+   unsigned seasons;          /* PIX16_SEASONS_* */
+   int ch_world_amt;          /* 0..PIX16_CH_WORLD_AMT, eased */
+   int ch_bounce_dir;
+   int ch_konami;
+   int ch_launch_slot;
+   int ch_launch_x, ch_launch_y;
+   int ch_mday;
+   char ch_val_old[32];
+   char ch_val_cur[32];
+   bool ch_rainbow;           /* the Konami code was entered */
+   bool ch_was_running;
+   bool ch_launch_pending;
+   bool ch_typing;
+   bool ch_trail_valid;
+   bool ch_mascot_shown;
+   bool ch_load_pending;
 } pix16_t;
 
 enum pix16_sfx
@@ -591,6 +637,22 @@ enum pix16_sfx
    PIX16_SFX_BACK
 };
 static void pix16_sfx(enum pix16_sfx which);
+
+static bool pix16_charm_on(const pix16_t *pix);
+static void pix16_charm_gems(pix16_t *pix, int x, int y, int w, int h);
+static int  pix16_charm_glove_dx(pix16_t *pix);
+static void pix16_charm_trail(pix16_t *pix, int x, int y);
+static void pix16_charm_world(pix16_t *pix, int x0, int y0, int w, int h);
+static int  pix16_charm_tile_bob(pix16_t *pix, size_t idx, bool selected);
+static void pix16_charm_status_box(pix16_t *pix, int x, int y, int w,
+      const char *text, int s, bool crystal);
+static void pix16_charm_ripple(pix16_t *pix, int s);
+static unsigned pix16_charm_flash(const pix16_t *pix, int *dip);
+static int  pix16_charm_bounce(const pix16_t *pix);
+static void pix16_charm_value(pix16_t *pix, int x, int right, int y,
+      int row_y, int row_h, const char *label, const char *value,
+      size_t value_len);
+static void pix16_ch_rainbow_arc(pix16_t *pix, int x0, int y0, int w, int h);
 
 enum pix16_qm_row
 {
@@ -823,6 +885,24 @@ static void pix16_prepare_colors(pix16_t *pix)
       pix->bg_light        = pix->conv(t->bg_light);
       bg_dk                = t->bg_dark;
       bg_lt                = t->bg_light;
+   }
+
+   if (pix->ch_tint_amt)
+   {
+      bg_dk         = pix16_argb_mix(bg_dk, pix->ch_tint, pix->ch_tint_amt);
+      bg_lt         = pix16_argb_mix(bg_lt, pix->ch_tint, pix->ch_tint_amt);
+      pix->bg_dark  = pix->conv(bg_dk);
+      pix->bg_light = pix->conv(bg_lt);
+   }
+   if (pix->ch_world_amt > 0)
+   {
+      /* inside a system: its colour, kept dark behind the windows */
+      uint32_t w    = pix16_argb_mix(pix->ch_world, 0xFF000000, 150);
+      bg_dk         = pix16_argb_mix(bg_dk, w, (unsigned)pix->ch_world_amt);
+      bg_lt         = pix16_argb_mix(bg_lt, pix->ch_world,
+            (unsigned)pix->ch_world_amt * 3 / 4);
+      pix->bg_dark  = pix->conv(bg_dk);
+      pix->bg_light = pix->conv(bg_lt);
    }
 
    for (i = 0; i < 6; i++)
@@ -1275,6 +1355,65 @@ static void pix16_vgradient(pix16_t *pix, int x, int y, int w, int h,
    }
 }
 
+/* The highlight behind a chosen row: a bevelled bar with rounded
+ * corners, a glint crossing it now and then */
+static void pix16_selbar(pix16_t *pix, int x, int y, int w, int h,
+      uint32_t top, uint32_t bot)
+{
+   int i, j;
+   int pos = -100;
+   if (h < 3 || w < 8)
+   {
+      pix16_vgradient(pix, x, y, w, h, top, bot);
+      return;
+   }
+   if (!pix->reduced_motion)
+   {
+      int ph = (int)((menu_driver_get_current_time() / 1000) % 3400);
+      if (ph < 700)
+         pos = -h + (w + 2 * h) * ph / 700;
+   }
+   for (j = 0; j < h; j++)
+   {
+      int py = y + j;
+      uint32_t row;
+      if (py < pix->clip_y0 || py >= pix->clip_y1)
+         continue;
+      row = pix16_argb_mix(top, bot, (unsigned)(j * 256 / (h - 1)));
+      if (j == 0)
+         row = pix16_lighten(row, 130);          /* lit top edge */
+      else if (j == h - 1)
+         row = pix16_argb_mix(row, 0xFF000000, 70); /* shaded bottom */
+      for (i = 0; i < w; i++)
+      {
+         int px = x + i;
+         int d, r, g, b, k;
+         uint32_t c = row;
+         if (px < pix->clip_x0 || px >= pix->clip_x1)
+            continue;
+         {
+            /* rounded corners, two pixels in */
+            int ci = i < 2 ? 2 - i : i > w - 3 ? i - (w - 3) : 0;
+            int cj = j < 2 ? 2 - j : j > h - 3 ? j - (h - 3) : 0;
+            if (ci && cj && ci + cj > 2)
+               continue;
+         }
+         k = i + j - pos;
+         if (k > -4 && k < 4)
+            c = pix16_lighten(c, (unsigned)(150 - (k < 0 ? -k : k) * 35));
+         d = ((int)pix16_bayer4[py & 3][px & 3] - 8) * 17 / 16;
+         r = (int)((c >> 16) & 0xFF) + d;
+         g = (int)((c >> 8) & 0xFF) + d;
+         b = (int)(c & 0xFF) + d;
+         r = r < 0 ? 0 : r > 255 ? 255 : r;
+         g = g < 0 ? 0 : g > 255 ? 255 : g;
+         b = b < 0 ? 0 : b > 255 ? 255 : b;
+         pix->fb[py * PIX16_FB_WIDTH + px] = pix->conv(
+               0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b);
+      }
+   }
+}
+
 /* A JRPG menu window: dark outline, bright bevel, inner line,
  * dithered blue gradient */
 static void pix16_record(pix16_t *pix, int x, int y, int w, int h, int kind)
@@ -1296,6 +1435,8 @@ static void pix16_window(pix16_t *pix, int x, int y, int w, int h)
    pix16_round_fill(pix, x + 3, y + 3, w - 6, h - 6, 1, pix->colors[PIX16_C_J_BORDER_LO]);
    pix16_vgradient(pix, x + 4, y + 4, w - 8, h - 8,
          pix->win_top, pix->win_bot);
+   if (pix16_charm_on(pix) && w >= 24 && h >= 20)
+      pix16_charm_gems(pix, x, y, w, h);
 }
 
 /* White glove pointer, 13x9 */
@@ -1324,6 +1465,11 @@ static int pix16_glove_bounce(const pix16_t *pix)
 static void pix16_glove_cursor(pix16_t *pix, int x, int y)
 {
    int gx, gy;
+   if (pix16_charm_on(pix))
+   {
+      pix16_charm_trail(pix, x, y);
+      x += pix16_charm_glove_dx(pix);
+   }
    x -= pix16_glove_bounce(pix);
    for (gy = 0; gy < 9; gy++)
       for (gx = 0; gx < 13; gx++)
@@ -1470,6 +1616,8 @@ static void pix16_load_settings(pix16_t *pix)
    unsigned i;
    pix->wide_cfg = settings && settings->bools.menu_pix16_widescreen;
    pix->reduced_motion = settings && settings->bools.menu_pix16_reduced_motion;
+   pix->seasons  = settings ? settings->uints.menu_pix16_seasons
+         : PIX16_SEASONS_OFF;
    pix->start_enabled = settings && settings->bools.menu_pix16_start_screen;
    pix->screen_asked  = settings && settings->bools.menu_pix16_screen_asked;
    pix->buttons  = settings ? settings->uints.menu_pix16_button_style
@@ -1486,7 +1634,7 @@ static void pix16_load_settings(pix16_t *pix)
       pix->transition = settings ? settings->uints.menu_pix16_transition
             : PIX16_TRANSITION_SWIRL;
       pix->background = settings ? settings->uints.menu_pix16_background
-            : PIX16_BACKGROUND_DIAMONDS;
+            : PIX16_BACKGROUND_PLASMA;
    }
    pix->keys     = true;
    for (i = 0; i < MAX_USERS; i++)
@@ -2090,6 +2238,16 @@ static int pix16_wrap(pix16_t *pix, int x, int y, const char *s,
 
       if (!pix)
          ; /* counting only */
+      else if (pix->ch_typing)
+      {
+         size_t show = n;
+         if (pix->ch_type_left < (int)show)
+            show = pix->ch_type_left > 0 ? (size_t)pix->ch_type_left : 0;
+         pix->ch_type_left -= (int)show;
+         line[show] = '\0';
+         if (show)
+            pix16_text(pix, x, y, line, color, 1, 0);
+      }
       else if (lines == max_lines - 1 && s[n] && s[n] != '\n'
             && strlen(s + n) > 0)
          pix16_text_fit(pix, x, y, s, color, cols); /* last line: ".." */
@@ -4666,7 +4824,7 @@ static void pix16_draw_manage(pix16_t *pix, bool jrpg)
                                        : pix16_mg_label(pix, acts[row]);
       int ry = y + 20 + i * row_h;
       if (row == pix->mg_sel)
-         pix16_vgradient(pix, x + 6, ry - 1, w - 12, row_h, pix->sel_top, pix->sel_bot);
+         pix16_selbar(pix, x + 6, ry - 1, w - 12, row_h, pix->sel_top, pix->sel_bot);
       pix16_text(pix, x + 10, ry + 1, label,
             row == pix->mg_sel ? pix->colors[PIX16_C_TEXT] : fg, 1,
             (size_t)((w - 22) / PIX16_GLYPH_W));
@@ -4710,7 +4868,7 @@ static void pix16_draw_order(pix16_t *pix, bool jrpg)
          label = marked;
       }
       if (first + i == pix->order_sel)
-         pix16_vgradient(pix, x + 6, ry - 1, w - 12, row_h, pix->sel_top, pix->sel_bot);
+         pix16_selbar(pix, x + 6, ry - 1, w - 12, row_h, pix->sel_top, pix->sel_bot);
       {
          uint16_t col = fg;
          if (pix->order_state[first + i] == 1)
@@ -4964,7 +5122,24 @@ static void pix16_draw_messagebox(pix16_t *pix, const char *msg)
       pix16_panel(pix, x, y, w, h, pix->colors[PIX16_C_PAPER]);
       pix16_fill(pix, x, y, w, 2, pix->colors[PIX16_C_RED]);
    }
-   pix16_wrap(pix, x + 8, y + 7, msg, text_c, cols, max_lines, 11);
+   if (pix16_charm_on(pix) && !confirm)
+   {
+      /* typed out a letter at a time, then a blinking arrow */
+      pix->ch_type_left = (int)((menu_driver_get_current_time()
+               - pix->ch_msg_t0) / 1000 / 22);
+      pix->ch_typing    = true;
+      pix16_wrap(pix, x + 8, y + 7, msg, text_c, cols, max_lines, 11);
+      pix->ch_typing    = false;
+      if (     pix->ch_type_left > 0
+            && (menu_driver_get_current_time() / 1000 / 300) & 1)
+      {
+         pix16_fill(pix, x + w - 12, y + h - 8, 5, 1, pix->colors[PIX16_C_J_GOLD]);
+         pix16_fill(pix, x + w - 11, y + h - 7, 3, 1, pix->colors[PIX16_C_J_GOLD]);
+         pix16_fill(pix, x + w - 10, y + h - 6, 1, 1, pix->colors[PIX16_C_J_GOLD]);
+      }
+   }
+   else
+      pix16_wrap(pix, x + 8, y + 7, msg, text_c, cols, max_lines, 11);
 
    if (confirm)
    {
@@ -5338,6 +5513,16 @@ static void pix16_heart(pix16_t *pix, int x, int y)
    uint16_t hi  = pix->conv(0xFFFFD0E0);
    uint16_t sh  = pix->colors[PIX16_C_J_SHADOW];
    int gx, gy;
+   if (pix16_charm_on(pix))
+   {
+      /* a heartbeat: two quick thumps */
+      int ph = (int)((menu_driver_get_current_time() / 1000) % 1400);
+      if (ph < 110 || (ph >= 220 && ph < 330))
+      {
+         y--;
+         red = pix->conv(0xFFFF6E8C);
+      }
+   }
    for (gy = 0; gy < 6; gy++)
       for (gx = 0; gx < 7; gx++)
          if (hp[gy][gx] != '.')
@@ -5379,6 +5564,8 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
 
    begin      = pix16_scroll(selection, count, rows);
    row_y0     = y + 6 + ((h - 12) - (int)rows * PIX16_J_ROW_H) / 2;
+   if (pix16_charm_on(pix))
+      row_y0 += pix16_charm_bounce(pix);
    show_glove = !(pix->opt_back && pix16_stack_depth() == 1);
 
    /* Selection bar. It rides with the glove, so the highlight and the
@@ -5396,8 +5583,13 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
          bar_y     = glove_y + 1 - pad;
          has_glove = true;
       }
-      pix16_vgradient(pix, x + 6, bar_y, w - 12, PIX16_J_ROW_H,
-            pix->sel_top, pix->sel_bot);
+      {
+         int dip    = 0;
+         unsigned f = pix16_charm_on(pix) ? pix16_charm_flash(pix, &dip) : 0;
+         pix16_selbar(pix, x + 6, bar_y + dip, w - 12, PIX16_J_ROW_H,
+               f ? pix16_lighten(pix->sel_top, f) : pix->sel_top,
+               f ? pix16_lighten(pix->sel_bot, f) : pix->sel_bot);
+      }
    }
 
    /* game lists get a heart column (not the Favorites list itself) */
@@ -5432,8 +5624,12 @@ static void pix16_j_list(pix16_t *pix, int x, int y, int w, int h)
          value_len = pix16_strlen_glyphs(value);
          if (value_len > 12)
             value_len = 12;
-         pix16_text_fit(pix, right - (int)value_len * PIX16_GLYPH_W, ty,
-               value, pix->colors[PIX16_C_J_VALUE], value_len);
+         if (selected && pix16_charm_on(pix))
+            pix16_charm_value(pix, x, right, ty, row_y, PIX16_J_ROW_H,
+                  label, value, value_len);
+         else
+            pix16_text_fit(pix, right - (int)value_len * PIX16_GLYPH_W, ty,
+                  value, pix->colors[PIX16_C_J_VALUE], value_len);
       }
       if (pix->entry.flags & MENU_ENTRY_FLAG_CHECKED)
          pix16_glyph(pix, right - (int)(value_len + 2) * PIX16_GLYPH_W, ty,
@@ -5500,11 +5696,14 @@ static void pix16_j_tile(pix16_t *pix, int x, int y, int w, int h,
    pix16_round_fill(pix, x, y, w, h, 1, pix->colors[PIX16_C_J_EDGE]);
    if (selected)
    {
+      int dip    = 0;
+      unsigned f = pix16_charm_on(pix) ? pix16_charm_flash(pix, &dip) : 0;
       pix16_round_fill(pix, x + 1, y + 1, w - 2, h - 2, 1,
             pix->colors[PIX16_C_J_BORDER]);
       pix16_fill(pix, x + 2, y + 2, w - 4, h - 4, pix->colors[PIX16_C_J_GOLD]);
       pix16_vgradient(pix, x + 3, y + 3, w - 6, h - 6,
-            pix->sel_top, pix->sel_bot);
+            f ? pix16_lighten(pix->sel_top, f) : pix->sel_top,
+            f ? pix16_lighten(pix->sel_bot, f) : pix->sel_bot);
    }
    else
    {
@@ -5522,7 +5721,9 @@ static void pix16_j_grid_tile(pix16_t *pix, size_t list_idx, int tx,
    int bob = 0;
    pix16_tile_info(pix, list_idx, &t);
 
-   if (selected && !pix->reduced_motion)
+   if (pix16_charm_on(pix))
+      bob = pix16_charm_tile_bob(pix, list_idx, selected);
+   else if (selected && !pix->reduced_motion)
    {
       /* the chosen console floats up and down a pixel */
       static const int8_t seq[6] = { 0, -1, -1, 0, 1, 1 };
@@ -6055,6 +6256,7 @@ static void pix16_j_background(pix16_t *pix, int x0, int y0, int w, int h)
          pix16_bg_diamonds(pix, x0, y0, w, h, t, false);
          break;
    }
+   pix16_charm_world(pix, x0, y0, w, h);
 }
 
 /* Draws a window/tile at scale s (0..1), opening from a line across
@@ -6499,7 +6701,16 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
    }
 
    /* "STATE SAVED" for a couple of seconds under the window */
-   if (pix->qm_status[0])
+   if (pix->qm_status[0] && jrpg && pix16_charm_on(pix))
+   {
+      int s = (int)((menu_driver_get_current_time() - pix->qm_status_time) / 1000);
+      if (s < 2600)
+         pix16_charm_status_box(pix, x, y + h + 4, w, pix->qm_status, s, true);
+      else
+         pix->qm_status[0] = '\0';
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+   }
+   else if (pix->qm_status[0])
    {
       retro_time_t now = menu_driver_get_current_time();
       if (now - pix->qm_status_time < 2000000)
@@ -6524,6 +6735,10 @@ static void pix16_draw_pause(pix16_t *pix, bool jrpg)
       pix16_draw_guide_c(pix, pix->view_x + m, pix->view_x + pix->view_w - m, gy, jrpg);
    }
    pix->text_shadow = false;
+
+   if (pix->ch_load_pending)
+      pix16_charm_ripple(pix,
+            (int)((menu_driver_get_current_time() - pix->ch_load_t0) / 1000));
 }
 
 static void pix16_pause_do(pix16_t *pix, unsigned row)
@@ -6549,14 +6764,28 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
          break;
       case PIX16_QM_LOAD:
          if (pix->qm_slot == PIX16_SLOT_NONE)
+         {
+            pix->ch_shake_t0 = menu_driver_get_current_time();
             return;
+         }
+         if (pix16_charm_on(pix))
+         {
+            /* a time-warp ripple first; the render loads it after */
+            pix->ch_load_pending = true;
+            pix->ch_load_t0      = menu_driver_get_current_time();
+            pix->ch_load_slot    = pix->qm_slot;
+            break;
+         }
          settings->ints.state_slot = pix->qm_slot;
          command_event(CMD_EVENT_LOAD_STATE, NULL);
          command_event(CMD_EVENT_RESUME, NULL);
          break;
       case PIX16_QM_SHADERS:
          if (!pix16_shaders_available())
+         {
+            pix->ch_shake_t0 = menu_driver_get_current_time();
             return;
+         }
          pix->qm_full    = true;
          pix->qm_shaders = true;
          generic_action_ok_displaylist_push(
@@ -6572,6 +6801,8 @@ static void pix16_pause_do(pix16_t *pix, unsigned row)
 static bool pix16_pause_input(pix16_t *pix, enum menu_action action)
 {
    unsigned k;
+   if (pix->ch_load_pending)
+      return true;
    switch (action)
    {
       case MENU_ACTION_UP:
@@ -8863,7 +9094,7 @@ static void pix16_draw_wizard(pix16_t *pix, bool jrpg)
          continue;
       }
       if (sel)
-         pix16_vgradient(pix, x + 6, ty - 3, PIX16_WIZ_W - 12, PIX16_WIZ_RH - 1,
+         pix16_selbar(pix, x + 6, ty - 3, PIX16_WIZ_W - 12, PIX16_WIZ_RH - 1,
                pix->sel_top, pix->sel_bot);
       pix16_text_ticker(pix, x + 28, ty,
             label,
@@ -9415,6 +9646,1012 @@ static void pix16_launch_effect(pix16_t *pix, float t)
    }
 }
 
+/* ------------------------------------------------------------------
+ * Charm: the world, the mascot and small reactions. JRPG theme only,
+ * and none of it with Reduced Motion on.
+ * ------------------------------------------------------------------ */
+
+#define PIX16_CH_IDLE_MS      40000  /* the mascot comes out */
+#define PIX16_CH_WALK_MS      2600
+#define PIX16_CH_STARTLE_MS   1100
+#define PIX16_CH_HOP_MS       240
+#define PIX16_CH_POKE_MS      150
+#define PIX16_CH_SHAKE_MS     320
+#define PIX16_CH_TYPE_MS      22
+#define PIX16_CH_LOAD_MS      420
+
+static bool pix16_charm_on(const pix16_t *pix)
+{
+   return pix->theme == PIX16_THEME_JRPG && !pix->reduced_motion;
+}
+
+#define PIX16_CH_WORLD_AMT    96     /* how far the backdrop takes a system's colour */
+#define PIX16_CH_LAUNCH_MS    560
+#define PIX16_CH_FLASH_MS     170
+#define PIX16_CH_BOUNCE_MS    240
+#define PIX16_CH_ROLL_MS      180
+#define PIX16_CH_ERRAND_EVERY 180000 /* the mascot's cartridge errand */
+#define PIX16_CH_ERRAND_AT    75000
+#define PIX16_CH_ERRAND_MS    7000
+#define PIX16_CH_ATTRACT_MS   150000 /* idle this long: the grid tours itself */
+#define PIX16_CH_ATTRACT_STEP 2600
+#define PIX16_CH_BOX_MS       2800
+
+static void pix16_ch_mascot_draw(pix16_t *pix, int x, int y, int ms);
+
+/* A system's colour (ARGB), as its tile has it */
+static uint32_t pix16_ch_system_argb(const char *name)
+{
+   char base[NAME_MAX_LENGTH];
+   unsigned hash = 5381;
+   size_t i;
+   strlcpy(base, name ? name : "", sizeof(base));
+   path_remove_extension(base);
+   pix16_canon_name(base, sizeof(base));
+   for (i = 0; pix16_systems[i].playlist; i++)
+      if (string_is_equal(base, pix16_systems[i].playlist))
+         return pix16_systems[i].color;
+   for (i = 0; base[i]; i++)
+      hash = ((hash << 5) + hash) + (unsigned char)base[i];
+   return pix16_fallback_colors[hash % (sizeof(pix16_fallback_colors)
+         / sizeof(pix16_fallback_colors[0]))][0];
+}
+
+/* OK just pressed: how much the chosen row or tile lights up (0..255),
+ * and the pixel it dips */
+static unsigned pix16_charm_flash(const pix16_t *pix, int *dip)
+{
+   int s;
+   if (!pix->ch_press_t0)
+      return 0;
+   s = (int)((menu_driver_get_current_time() - pix->ch_press_t0) / 1000);
+   if (s >= PIX16_CH_FLASH_MS)
+      return 0;
+   *dip = s < 90 ? 1 : 0;
+   return (unsigned)(200 * (PIX16_CH_FLASH_MS - s) / PIX16_CH_FLASH_MS);
+}
+
+/* Rows pushed past the end of a list spring back */
+static int pix16_charm_bounce(const pix16_t *pix)
+{
+   int s;
+   if (!pix->ch_bounce_t0)
+      return 0;
+   s = (int)((menu_driver_get_current_time() - pix->ch_bounce_t0) / 1000);
+   if (s >= PIX16_CH_BOUNCE_MS)
+      return 0;
+   return pix->ch_bounce_dir * (s < PIX16_CH_BOUNCE_MS / 2
+         ? s : PIX16_CH_BOUNCE_MS - s) * 4 / (PIX16_CH_BOUNCE_MS / 2);
+}
+
+/* The chosen row's value: when it changes, the old one rolls up out of
+ * the row and the new one in from below */
+static void pix16_charm_value(pix16_t *pix, int x, int right, int y,
+      int row_y, int row_h, const char *label, const char *value,
+      size_t value_len)
+{
+   uint32_t key = 2166136261u;
+   const char *c;
+   int s, off;
+   int cx0 = pix->clip_x0, cy0 = pix->clip_y0;
+   int cx1 = pix->clip_x1, cy1 = pix->clip_y1;
+   size_t old_len;
+
+   for (c = label; c && *c; c++)
+      key = (key ^ (unsigned char)*c) * 16777619u;
+   if (key != pix->ch_val_key)
+   {
+      pix->ch_val_key = key;
+      pix->ch_val_t0  = 0;
+      strlcpy(pix->ch_val_cur, value, sizeof(pix->ch_val_cur));
+   }
+   else if (strcmp(value, pix->ch_val_cur))
+   {
+      strlcpy(pix->ch_val_old, pix->ch_val_cur, sizeof(pix->ch_val_old));
+      strlcpy(pix->ch_val_cur, value, sizeof(pix->ch_val_cur));
+      pix->ch_val_t0 = menu_driver_get_current_time();
+   }
+   s = pix->ch_val_t0
+     ? (int)((menu_driver_get_current_time() - pix->ch_val_t0) / 1000)
+     : PIX16_CH_ROLL_MS;
+   if (s >= PIX16_CH_ROLL_MS)
+   {
+      pix16_text_fit(pix, right - (int)value_len * PIX16_GLYPH_W, y,
+            value, pix->colors[PIX16_C_J_VALUE], value_len);
+      return;
+   }
+   off     = row_h * s / PIX16_CH_ROLL_MS;
+   old_len = pix16_strlen_glyphs(pix->ch_val_old);
+   if (old_len > 12)
+      old_len = 12;
+   pix16_clip_set(pix, x, row_y, right + PIX16_GLYPH_W, row_y + row_h);
+   pix16_text_fit(pix, right - (int)old_len * PIX16_GLYPH_W, y - off,
+         pix->ch_val_old, pix->colors[PIX16_C_J_VALUE], old_len);
+   pix16_text_fit(pix, right - (int)value_len * PIX16_GLYPH_W,
+         y + row_h - off, value, pix->colors[PIX16_C_J_GOLD], value_len);
+   pix->clip_x0 = cx0; pix->clip_y0 = cy0;
+   pix->clip_x1 = cx1; pix->clip_y1 = cy1;
+}
+
+
+static int pix16_ch_ms(void)
+{
+   return (int)((menu_driver_get_current_time() / 1000) & 0x7FFFFFF);
+}
+
+/* -amp..amp, a triangle wave with period p */
+static int pix16_ch_tri(int v, int p, int amp)
+{
+   int m = ((v % p) + p) % p;
+   int h = p / 2;
+   return (m < h ? m : p - m) * 2 * amp / h - amp;
+}
+
+static unsigned pix16_ch_hash(unsigned v)
+{
+   v ^= v >> 16;
+   v *= 0x7FEB352DU;
+   v ^= v >> 15;
+   v *= 0x846CA68BU;
+   v ^= v >> 16;
+   return v;
+}
+
+static int pix16_ch_idle_ms(void)
+{
+   return PIX16_CH_IDLE_MS;
+}
+
+/* Background tint for the time of day, in minutes since midnight */
+static void pix16_ch_tod(int minutes, uint32_t *tint, unsigned *amt)
+{
+   static const int      km[8] = { 0, 300, 390, 480, 1020, 1140, 1260, 1440 };
+   static const uint32_t kc[8] = {
+      0xFF040A24, 0xFF040A24, 0xFFFF9A78, 0xFFFF9A78,
+      0xFFFF7A3C, 0xFFFF7A3C, 0xFF040A24, 0xFF040A24 };
+   static const unsigned ka[8] = { 120, 120, 70, 0, 0, 80, 120, 120 };
+   int i;
+   for (i = 0; i < 7; i++)
+      if (minutes < km[i + 1])
+      {
+         unsigned f = (unsigned)((minutes - km[i]) * 256 / (km[i + 1] - km[i]));
+         *tint = pix16_argb_mix(kc[i], kc[i + 1], f);
+         *amt  = (unsigned)((int)ka[i]
+               + ((int)ka[i + 1] - (int)ka[i]) * (int)f / 256);
+         return;
+      }
+   *tint = kc[0];
+   *amt  = ka[0];
+}
+
+static void pix16_charm_tick(pix16_t *pix)
+{
+   retro_time_t now_us = menu_driver_get_current_time();
+   time_t now    = time(NULL);
+   struct tm *t  = localtime(&now);
+   uint32_t tint = 0;
+   unsigned amt  = 0;
+   int key       = -1;
+   int dt        = pix->ch_tick_t ? (int)((now_us - pix->ch_tick_t) / 1000) : 0;
+   bool redo     = false;
+   bool running  = pix16_content_running();
+   pix->ch_tick_t = now_us;
+   if (!pix->ch_boot_t)
+      pix->ch_boot_t = now_us;
+   if (t)
+   {
+      pix->ch_hour  = t->tm_hour;
+      pix->ch_month = t->tm_mon + 1;
+      pix->ch_mday  = t->tm_mday;
+   }
+   if (t && pix16_charm_on(pix))
+   {
+      int m = t->tm_hour * 60 + t->tm_min;
+      key   = m / 5;
+      pix16_ch_tod(m, &tint, &amt);
+      if (pix->ch_rainbow)
+      {
+         /* the secret: the backdrop cycles through the colours */
+         static const uint32_t hues[6] = { 0xFFFF4040, 0xFFFFB030,
+            0xFFF0F040, 0xFF40E060, 0xFF4080FF, 0xFFB050F0 };
+         int ph = (int)((now_us / 1000) % 6000);
+         tint   = pix16_argb_mix(hues[ph / 1000], hues[(ph / 1000 + 1) % 6],
+               (unsigned)(ph % 1000) * 256 / 1000);
+         amt    = 110;
+         key    = -3 - ph / 40;
+      }
+   }
+   if (key != pix->ch_tod)
+   {
+      pix->ch_tod      = key;
+      pix->ch_tint     = tint;
+      pix->ch_tint_amt = amt;
+      redo             = true;
+   }
+
+   /* the colour of the system whose games are open, eased in and out */
+   {
+      int target = 0;
+      if (     pix16_charm_on(pix) && !running
+            && pix16_stack_depth() == 2
+            && pix16_root_tab() == PIX16_TAB_LISTS
+            && !menu_is_running_quick_menu()
+            && !string_is_empty(pix->title))
+      {
+         uint32_t c = pix16_ch_system_argb(pix->title);
+         if (c != pix->ch_world)
+         {
+            pix->ch_world = c;
+            redo          = true;
+         }
+         target = PIX16_CH_WORLD_AMT;
+      }
+      if (pix->ch_world_amt != target)
+      {
+         int step = dt * PIX16_CH_WORLD_AMT / 350 + 1;
+         if (pix->ch_world_amt < target)
+            pix->ch_world_amt = pix->ch_world_amt + step > target
+                  ? target : pix->ch_world_amt + step;
+         else
+            pix->ch_world_amt = pix->ch_world_amt - step < target
+                  ? target : pix->ch_world_amt - step;
+         redo = true;
+      }
+   }
+   if (redo)
+      pix16_prepare_colors(pix);
+
+   if (pix->ch_was_running && !running && pix16_charm_on(pix))
+      pix->ch_welcome_t0 = now_us;
+   pix->ch_was_running = running;
+   if (!pix->ch_input_t0)
+      pix->ch_input_t0 = now_us;
+}
+
+static void pix16_ch_dot(pix16_t *pix, int x, int y, int w, int h,
+      uint16_t c, int x0, int y0, int x1, int y1)
+{
+   int i, j;
+   for (j = 0; j < h; j++)
+      for (i = 0; i < w; i++)
+         pix16_bg_plot(pix, x + i, y + j, c, x0, y0, x1, y1);
+}
+
+/* Night stars, over the background */
+static void pix16_charm_world(pix16_t *pix, int x0, int y0, int w, int h)
+{
+   int t, i, x1 = x0 + w, y1 = y0 + h;
+   bool night;
+   if (!pix16_charm_on(pix) || w <= 0 || h <= 0)
+      return;
+   t      = pix16_ch_ms();
+   night  = pix->ch_hour >= 21 || pix->ch_hour < 5;
+   pix16_ch_rainbow_arc(pix, x0, y0, w, h);
+
+   if (night && pix->background != PIX16_BACKGROUND_STARS)
+      for (i = 0; i < 28; i++)
+      {
+         unsigned r = pix16_ch_hash((unsigned)i * 2654435761U + 17U);
+         int sx     = (int)(r % (unsigned)PIX16_FB_WIDTH);
+         int sy     = (int)((r >> 12) % (unsigned)(PIX16_FB_HEIGHT * 2 / 3));
+         int ph     = (t + (int)(r >> 20)) % (1800 + (int)(r % 1400));
+         if (ph < 160)
+         {
+            pix16_bg_plot(pix, sx, sy, pix->conv(0xFFFFFFFF), x0, y0, x1, y1);
+            pix16_ch_dot(pix, sx - 1, sy, 1, 1, pix->bg_ramp[6], x0, y0, x1, y1);
+            pix16_ch_dot(pix, sx + 1, sy, 1, 1, pix->bg_ramp[6], x0, y0, x1, y1);
+            pix16_ch_dot(pix, sx, sy - 1, 1, 1, pix->bg_ramp[6], x0, y0, x1, y1);
+            pix16_ch_dot(pix, sx, sy + 1, 1, 1, pix->bg_ramp[6], x0, y0, x1, y1);
+         }
+         else
+            pix16_bg_plot(pix, sx, sy, pix->bg_ramp[5], x0, y0, x1, y1);
+      }
+}
+
+/* The season's particles, drifting over everything: snow, petals,
+ * fireflies or pollen, leaves */
+static void pix16_charm_season(pix16_t *pix)
+{
+   int t, i, season, x0 = 0, y0 = 0, w = PIX16_FB_WIDTH, h = PIX16_FB_HEIGHT;
+   int x1 = w, y1 = h;
+   bool late;
+   if (pix->seasons == PIX16_SEASONS_OFF)
+      return;
+   t      = pix16_ch_ms();
+   late   = pix->ch_hour >= 19 || pix->ch_hour < 5;
+   season = pix->seasons == PIX16_SEASONS_AUTO
+          ? (pix->ch_month % 12) / 3  /* winter, spring, summer, autumn */
+          : (int)pix->seasons - PIX16_SEASONS_WINTER;
+
+   /* the backdrop already snows or rains */
+   if (     season == 0
+         && (  pix->background == PIX16_BACKGROUND_SNOW
+            || pix->background == PIX16_BACKGROUND_RAIN))
+      return;
+
+   for (i = 0; i < 14; i++)
+   {
+      unsigned r = pix16_ch_hash((unsigned)i * 0x9E3779B9U + 3U);
+      int span   = h + 12;
+      int spd    = 10 + (int)(r % 14);
+      int sway   = pix16_ch_tri(t + (int)(r >> 8), 2400 + (int)(r % 1600),
+            3 + (int)(r % 5));
+      int px, py;
+      switch (season)
+      {
+         case 0: /* snow */
+            py = y0 - 6 + ((int)((r >> 4) % (unsigned)span) + t / 1000 * spd
+                  + (t % 1000) * spd / 1000) % span;
+            px = x0 + ((int)((r >> 16) % (unsigned)w) + sway + w) % w;
+            pix16_ch_dot(pix, px, py, 1 + (int)(r & 1), 1 + (int)(r & 1),
+                  pix->conv(0xFFFFFFFF), x0, y0, x1, y1);
+            break;
+         case 1: /* petals, drifting right as they fall */
+         {
+            uint16_t c = pix->conv((r & 2) ? 0xFFFFC0D8 : 0xFFF890B8);
+            bool flip  = ((t / 220 + i) & 1) != 0;
+            spd        = 7 + (int)(r % 8);
+            py = y0 - 6 + ((int)((r >> 4) % (unsigned)span) + t / 1000 * spd
+                  + (t % 1000) * spd / 1000) % span;
+            px = x0 + ((int)((r >> 16) % (unsigned)w) + sway
+                  + t / 1000 * 6 + (t % 1000) * 6 / 1000) % w;
+            pix16_ch_dot(pix, px, py, flip ? 1 : 2, flip ? 2 : 1, c,
+                  x0, y0, x1, y1);
+            break;
+         }
+         case 2:
+            if (late)
+            {
+               /* fireflies, low down, glowing on and off */
+               int fx = x0 + (int)((r >> 16) % (unsigned)w)
+                      + pix16_ch_tri(t + (int)r, 5000 + (int)(r % 3000), 14);
+               int fy = y0 + h / 2 + (int)((r >> 4) % (unsigned)(h / 2))
+                      + pix16_ch_tri(t + (int)(r >> 3), 3700 + (int)(r % 2000), 9);
+               int ph = (t + (int)(r >> 10)) % 2400;
+               if (ph < 1300)
+               {
+                  uint16_t glow = pix->conv(0xFF607820);
+                  pix16_ch_dot(pix, fx - 1, fy, 3, 1, glow, x0, y0, x1, y1);
+                  pix16_ch_dot(pix, fx, fy - 1, 1, 3, glow, x0, y0, x1, y1);
+                  pix16_bg_plot(pix, fx, fy, pix->conv(0xFFE8FF70),
+                        x0, y0, x1, y1);
+               }
+            }
+            else
+            {
+               /* summer pollen, rising */
+               py = y1 + 4 - ((int)((r >> 4) % (unsigned)span) + t / 1000 * 5
+                     + (t % 1000) * 5 / 1000) % span;
+               px = x0 + ((int)((r >> 16) % (unsigned)w) + sway + w) % w;
+               pix16_bg_plot(pix, px, py, pix->conv(0xFFFFF0B0),
+                     x0, y0, x1, y1);
+            }
+            break;
+         default: /* autumn leaves, swaying wide */
+         {
+            static const uint32_t lc[4] = {
+               0xFFE8702A, 0xFFC8402A, 0xFFE8B030, 0xFF9A5A2A };
+            bool flat = ((t / 260 + i) & 1) != 0;
+            spd       = 12 + (int)(r % 10);
+            sway      = pix16_ch_tri(t + (int)(r >> 8), 2000 + (int)(r % 1400),
+                  6 + (int)(r % 6));
+            py = y0 - 6 + ((int)((r >> 4) % (unsigned)span) + t / 1000 * spd
+                  + (t % 1000) * spd / 1000) % span;
+            px = x0 + ((int)((r >> 16) % (unsigned)w) + sway + w) % w;
+            pix16_ch_dot(pix, px, py, flat ? 3 : 2, flat ? 2 : 3, pix->conv(lc[r % 4]),
+                  x0, y0, x1, y1);
+            break;
+         }
+      }
+   }
+}
+
+/* Gems on a window's corners; they glint one after another */
+static void pix16_charm_gems(pix16_t *pix, int x, int y, int w, int h)
+{
+   static const char *g[5] = { "..#..", ".#o#.", "#ooo#", ".#o#.", "..#.." };
+   int gx[4], gy[4];
+   int ph = (pix16_ch_ms() + x * 7 + y * 13) % 4200;
+   int k, r, c;
+   gx[0] = x - 1;     gy[0] = y - 1;
+   gx[1] = x + w - 4; gy[1] = y - 1;
+   gx[2] = x + w - 4; gy[2] = y + h - 4;
+   gx[3] = x - 1;     gy[3] = y + h - 4;
+   for (k = 0; k < 4; k++)
+   {
+      bool glint = ph >= k * 110 && ph < k * 110 + 110;
+      for (r = 0; r < 5; r++)
+         for (c = 0; c < 5; c++)
+         {
+            uint16_t col;
+            if (g[r][c] == '.')
+               continue;
+            if (g[r][c] == '#')
+               col = pix->colors[PIX16_C_J_EDGE];
+            else if (glint || (r == 1 && c == 2))
+               col = pix->colors[PIX16_C_J_TEXT];
+            else
+               col = pix->colors[PIX16_C_J_GOLD];
+            pix16_fill(pix, gx[k] + c, gy[k] + r, 1, 1, col);
+         }
+      if (glint && ph - k * 110 > 30 && ph - k * 110 < 80)
+         pix16_sparkle(pix, gx[k] + 2, gy[k] + 2, 2);
+   }
+}
+
+/* The glove pokes forward on OK and shakes when nothing can be done */
+static int pix16_charm_glove_dx(pix16_t *pix)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   int dx = 0;
+   if (pix->ch_press_t0)
+   {
+      int s = (int)((now - pix->ch_press_t0) / 1000);
+      if (s < 50)
+         dx += 3;
+      else if (s < PIX16_CH_POKE_MS)
+         dx += 3 * (PIX16_CH_POKE_MS - s) / (PIX16_CH_POKE_MS - 50);
+   }
+   if (pix->ch_shake_t0)
+   {
+      int s = (int)((now - pix->ch_shake_t0) / 1000);
+      if (s < PIX16_CH_SHAKE_MS)
+         dx += ((s / 40) & 1) ? 2 : -2;
+   }
+   return dx;
+}
+
+/* Faint copies of the glove where it was, when it moves fast */
+static void pix16_charm_trail(pix16_t *pix, int x, int y)
+{
+   int k;
+   if (pix->ch_trail_valid)
+      for (k = 1; k >= 0; k--)
+      {
+         int tx = pix->ch_trail_x[k], ty = pix->ch_trail_y[k];
+         int d  = abs(tx - x) + abs(ty - y);
+         int gx, gy;
+         /* a long jump is a new window, not the glove moving */
+         if (d < 6 || d > 40)
+            continue;
+         for (gy = 0; gy < 9; gy++)
+            for (gx = 0; gx < 13; gx++)
+               if (     pix16_glove[gy][gx] != '.'
+                     && ((gx + gy + k) & 1))
+                  pix16_fill(pix, tx + gx, ty + gy, 1, 1,
+                        pix->colors[k ? PIX16_C_J_BORDER_LO : PIX16_C_J_DIM]);
+      }
+   pix->ch_trail_x[1] = pix->ch_trail_valid ? pix->ch_trail_x[0] : x;
+   pix->ch_trail_y[1] = pix->ch_trail_valid ? pix->ch_trail_y[0] : y;
+   pix->ch_trail_x[0] = x;
+   pix->ch_trail_y[0] = y;
+   pix->ch_trail_valid = true;
+}
+
+/* System tiles: the chosen one hops forward, the others breathe */
+static int pix16_charm_tile_bob(pix16_t *pix, size_t idx, bool selected)
+{
+   static const int8_t seq[6] = { 0, -1, -1, 0, 1, 1 };
+   retro_time_t now = menu_driver_get_current_time();
+   int ms           = (int)((now / 1000) & 0x7FFFFFF);
+   int s;
+   if (!selected)
+      return (((ms + (int)idx * 530) / 650) % 4) == 2 ? 1 : 0;
+   if (idx != pix->ch_sel_idx || !pix->ch_sel_t0)
+   {
+      pix->ch_sel_idx = idx;
+      pix->ch_sel_t0  = now;
+   }
+   s = (int)((now - pix->ch_sel_t0) / 1000);
+   if (s < PIX16_CH_HOP_MS)
+      return -(s * (PIX16_CH_HOP_MS - s) * 16
+            / (PIX16_CH_HOP_MS * PIX16_CH_HOP_MS));
+   return seq[(ms / 130) % 6];
+}
+
+/* 9px diamond, turning: drawn narrower and wider */
+static void pix16_ch_crystal(pix16_t *pix, int cx, int cy, int ms)
+{
+   static const int8_t widths[6] = { 7, 5, 3, 1, 3, 5 };
+   int cw = widths[(ms / 90) % 6];
+   int r;
+   for (r = 0; r < 9; r++)
+   {
+      int half = (4 - abs(r - 4)) * cw / 7;
+      if (half < 0)
+         continue;
+      pix16_fill(pix, cx - half, cy - 4 + r, half + 1, 1,
+            pix->conv(0xFFA8F4FF));
+      if (half > 0)
+         pix16_fill(pix, cx + 1, cy - 4 + r, half, 1, pix->conv(0xFF3A9CE0));
+   }
+   if ((ms % 1200) < 120)
+      pix16_sparkle(pix, cx + 3, cy - 4, 1);
+}
+
+/* JRPG text box: the mascot's portrait, the text typed out, a blinking
+ * arrow, and the save crystal turning */
+static void pix16_charm_status_box(pix16_t *pix, int x, int y, int w,
+      const char *text, int s, bool crystal)
+{
+   int ms  = pix16_ch_ms();
+   int h   = 27;
+   int len = (int)strlen(text);
+   int n   = s / PIX16_CH_TYPE_MS;
+   int hop = s < 320 ? -(s * (320 - s) * 12 / (320 * 320)) : 0;
+   if (n > len)
+      n = len;
+   pix16_window(pix, x, y, w, h);
+   pix16_fill(pix, x + 6, y + 5, 27, 17, pix->colors[PIX16_C_J_EDGE]);
+   pix16_fill(pix, x + 7, y + 6, 25, 15, pix->colors[PIX16_C_J_BG]);
+   /* the mascot hops for joy as the box opens */
+   pix16_clip_set(pix, x + 7, y + 6, x + 32, y + 21);
+   pix16_ch_mascot_draw(pix, x + 8, y + 8 + hop, ms);
+   pix16_clip_reset(pix);
+   pix->text_shadow = true;
+   if (n > 0)
+      pix16_text(pix, x + 40, y + 10, text, pix->colors[PIX16_C_J_TEXT],
+            1, (size_t)n);
+   pix->text_shadow = false;
+   if (crystal)
+      pix16_ch_crystal(pix, x + w - 14, y + 13, ms);
+   if (n == len && (ms / 300) & 1)
+   {
+      int ax = crystal ? x + w - 32 : x + w - 14;
+      pix16_fill(pix, ax,     y + h - 9, 5, 1, pix->colors[PIX16_C_J_GOLD]);
+      pix16_fill(pix, ax + 1, y + h - 8, 3, 1, pix->colors[PIX16_C_J_GOLD]);
+      pix16_fill(pix, ax + 2, y + h - 7, 1, 1, pix->colors[PIX16_C_J_GOLD]);
+   }
+}
+
+/* Loading a state: the screen ripples and washes out */
+static void pix16_charm_ripple(pix16_t *pix, int s)
+{
+   uint16_t row[PIX16_FB_MAX_W];
+   int t = s * 256 / PIX16_CH_LOAD_MS;
+   int y;
+   if (t > 256)
+      t = 256;
+   for (y = 0; y < PIX16_FB_HEIGHT; y++)
+   {
+      uint16_t *line = pix->fb + (size_t)y * PIX16_FB_WIDTH;
+      int amp        = 1 + 7 * t / 256;
+      int dx         = pix16_ch_tri(y * 6 + s * 2, 96, amp);
+      unsigned f     = (unsigned)(t * t / 300);
+      int x;
+      for (x = 0; x < PIX16_FB_WIDTH; x++)
+      {
+         int sx = x - dx;
+         if (sx < 0)
+            sx = 0;
+         if (sx >= PIX16_FB_WIDTH)
+            sx = PIX16_FB_WIDTH - 1;
+         row[x] = line[sx];
+      }
+      for (x = 0; x < PIX16_FB_WIDTH; x++)
+         line[x] = f ? pix16_toward_white(row[x], f > 255 ? 255 : f,
+               pix->fmt_565) : row[x];
+   }
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+}
+
+/* The mascot, in a Santa hat at Christmas */
+static void pix16_ch_mascot_draw(pix16_t *pix, int x, int y, int ms)
+{
+   pix16_draw_alien(pix, x, y, 1, ms);
+   if (     pix->seasons != PIX16_SEASONS_OFF
+         && pix->ch_month == 12 && pix->ch_mday >= 20 && pix->ch_mday <= 26)
+   {
+      uint16_t red = pix->conv(0xFFD83030);
+      uint16_t wht = pix->conv(0xFFF8F8F8);
+      pix16_fill(pix, x + 8,  y - 1, 7, 2, wht);
+      pix16_fill(pix, x + 9,  y - 3, 5, 2, red);
+      pix16_fill(pix, x + 11, y - 5, 3, 2, red);
+      pix16_fill(pix, x + 14, y - 5, 2, 2, wht);
+   }
+}
+
+/* Light in its eyes, looking towards (tx, ty) */
+static void pix16_ch_mascot_look(pix16_t *pix, int x, int y, int tx, int ty)
+{
+   int ex = tx > x + PIX16_ALIEN_W / 2 ? 1 : 0;
+   int ey = ty < y + 4 ? 0 : 1;
+   uint16_t c = pix->colors[PIX16_C_J_TEXT];
+   pix16_fill(pix, x + 7 + ex,  y + 4 + ey, 1, 1, c);
+   pix16_fill(pix, x + 15 + ex, y + 4 + ey, 1, 1, c);
+}
+
+/* 9x7 cartridge the mascot carries on errands */
+static void pix16_ch_cart(pix16_t *pix, int x, int y)
+{
+   pix16_fill(pix, x, y, 9, 7, pix->colors[PIX16_C_J_EDGE]);
+   pix16_fill(pix, x + 1, y + 1, 7, 5, pix->conv(0xFF8C8C9C));
+   pix16_fill(pix, x + 2, y + 2, 5, 3, pix->colors[PIX16_C_J_GOLD]);
+   pix16_fill(pix, x + 1, y + 6, 7, 1, pix->conv(0xFF5A5A68));
+}
+
+/* The mascot: wanders in when nothing is pressed for a while, sits,
+ * nods off; a button startles it away */
+static void pix16_charm_mascot(pix16_t *pix)
+{
+   retro_time_t now = menu_driver_get_current_time();
+   int ms           = (int)((now / 1000) & 0x7FFFFFF);
+   int idle         = (int)((now - pix->ch_input_t0) / 1000);
+   int gy           = PIX16_FB_HEIGHT - PIX16_SAFE - PIX16_ALIEN_H + 1;
+   int home         = PIX16_SAFE + 6;
+   int x, y;
+
+   pix->ch_mascot_shown = false;
+   if (pix->ch_startle_t0)
+   {
+      int s = (int)((now - pix->ch_startle_t0) / 1000);
+      if (s < PIX16_CH_STARTLE_MS)
+      {
+         x = pix->ch_startle_x;
+         y = gy;
+         if (s < 380)
+         {
+            y -= s * (380 - s) * 20 / (380 * 380);
+            pix->text_shadow = true;
+            pix16_text(pix, x + PIX16_ALIEN_W + 2, y + 2, "!",
+                  pix->colors[PIX16_C_J_GOLD], 1, 0);
+            pix->text_shadow = false;
+         }
+         else
+         {
+            x += (s - 380) * (PIX16_FB_WIDTH - x + 30)
+               / (PIX16_CH_STARTLE_MS - 380);
+            y -= (s / 60) & 1;
+         }
+         pix16_ch_mascot_draw(pix, x, y, ms);
+         return;
+      }
+      pix->ch_startle_t0 = 0;
+   }
+
+   /* a game is about to start: it hops beside the sparkles, cheering */
+   if (pix->ch_launch_pending)
+   {
+      int s = (int)((now - pix->ch_launch_t0) / 1000);
+      x = pix->ch_launch_x - PIX16_ALIEN_W - 34;
+      y = pix->ch_launch_y + 8 - (s % 280) * (280 - s % 280) * 16 / (280 * 280);
+      if (x < PIX16_SAFE)
+         x = pix->ch_launch_x + 34;
+      pix16_ch_mascot_draw(pix, x, y, ms);
+      return;
+   }
+
+   /* the rest of its life is on the systems screen, where the bottom
+    * corner is free */
+   if (     pix16_stack_depth() > 1
+         || pix16_root_tab() != PIX16_TAB_LISTS)
+      return;
+
+   if (idle < pix16_ch_idle_ms())
+   {
+      /* now and then it carries a cartridge across */
+      int since = (int)((now - pix->ch_boot_t) / 1000) % PIX16_CH_ERRAND_EVERY;
+      if (     since >= PIX16_CH_ERRAND_AT
+            && since < PIX16_CH_ERRAND_AT + PIX16_CH_ERRAND_MS)
+      {
+         int e = since - PIX16_CH_ERRAND_AT;
+         x = -PIX16_ALIEN_W + (PIX16_FB_WIDTH + PIX16_ALIEN_W) * e
+           / PIX16_CH_ERRAND_MS;
+         y = gy - ((e / 150) & 1);
+         pix16_ch_cart(pix, x + 7, y - 8);
+         pix16_ch_mascot_draw(pix, x, y, ms);
+         pix->ch_mascot_shown = true;
+         pix->ch_mascot_x     = x;
+      }
+      return;
+   }
+   idle -= pix16_ch_idle_ms();
+   if (idle < PIX16_CH_WALK_MS)
+   {
+      x = -PIX16_ALIEN_W + (home + PIX16_ALIEN_W) * idle / PIX16_CH_WALK_MS;
+      y = gy - ((idle / 140) & 1);
+      pix16_ch_mascot_draw(pix, x, y, ms);
+   }
+   else
+   {
+      int z = idle - PIX16_CH_WALK_MS;
+      x     = home;
+      y     = gy + 1;
+      if (z < 1800)
+      {
+         pix16_ch_mascot_draw(pix, x, y, ms);
+         if ((ms % 3400) >= 140)
+            pix16_ch_mascot_look(pix, x, y,
+                  pix->ch_trail_x[0], pix->ch_trail_y[0]);
+      }
+      else
+      {
+         int k;
+         /* eyes shut: draw it at a moment it blinks */
+         pix16_ch_mascot_draw(pix, x, y, ms - ms % 3400);
+         pix->text_shadow = true;
+         for (k = 0; k < 3; k++)
+         {
+            int ph = (z + k * 700) % 2100;
+            if (ph < 1700)
+               pix16_glyph(pix, x + PIX16_ALIEN_W + 2 + ph * 36 / 2100,
+                     y + 3 - ph * 5 / 2100, 'Z',
+                     pix->colors[k == 1 ? PIX16_C_J_TEXT : PIX16_C_J_DIM], 1);
+         }
+         pix->text_shadow = false;
+      }
+   }
+   pix->ch_mascot_shown = true;
+   pix->ch_mascot_x     = x;
+}
+
+static void pix16_charm_input(pix16_t *pix, enum menu_action action)
+{
+   static const enum menu_action konami[10] = {
+      MENU_ACTION_UP, MENU_ACTION_UP, MENU_ACTION_DOWN, MENU_ACTION_DOWN,
+      MENU_ACTION_LEFT, MENU_ACTION_RIGHT, MENU_ACTION_LEFT,
+      MENU_ACTION_RIGHT, MENU_ACTION_CANCEL, MENU_ACTION_OK };
+   retro_time_t now = menu_driver_get_current_time();
+   if (action == MENU_ACTION_NOOP)
+      return;
+   if (pix->ch_mascot_shown && pix16_charm_on(pix))
+   {
+      pix->ch_startle_t0   = now;
+      pix->ch_startle_x    = pix->ch_mascot_x;
+      pix->ch_mascot_shown = false;
+   }
+   pix->ch_input_t0 = now;
+   if (action == MENU_ACTION_OK)
+      pix->ch_press_t0 = now;
+
+   /* the end of a list that does not wrap: it bounces */
+   if (action == MENU_ACTION_UP || action == MENU_ACTION_DOWN)
+   {
+      settings_t *settings = config_get_ptr();
+      file_list_t *list    = pix16_selection_buf();
+      size_t sel           = menu_state_get_ptr()->selection_ptr;
+      if (     settings && !settings->bools.menu_navigation_wraparound_enable
+            && list && list->size
+            && (  (action == MENU_ACTION_UP && sel == 0)
+               || (action == MENU_ACTION_DOWN && sel + 1 >= list->size)))
+      {
+         pix->ch_bounce_t0  = now;
+         pix->ch_bounce_dir = action == MENU_ACTION_UP ? 1 : -1;
+      }
+   }
+
+   if (action == konami[pix->ch_konami])
+      pix->ch_konami++;
+   else
+      pix->ch_konami = action == MENU_ACTION_UP ? 1 : 0;
+   if (pix->ch_konami == 10)
+   {
+      pix->ch_konami    = 0;
+      pix->ch_rainbow   = !pix->ch_rainbow;
+      pix->ch_secret_t0 = now;
+      pix->ch_tod       = -2;
+   }
+}
+
+/* Which timed event is on, if any: one chance in a slot of slot_ms, at a
+ * spot in it picked by the slot; returns ms into it, or -1 */
+static int pix16_ch_event(const pix16_t *pix, unsigned salt, int slot_ms,
+      int chance, int len_ms, unsigned *seed)
+{
+   int since = (int)((menu_driver_get_current_time() - pix->ch_boot_t) / 1000);
+   unsigned slot = (unsigned)(since / slot_ms);
+   unsigned r    = pix16_ch_hash(slot * 2654435761U + salt);
+   int start     = (int)((r >> 8) % (unsigned)(slot_ms - len_ms));
+   int in        = since % slot_ms - start;
+   *seed         = r;
+   if ((int)(r % 100) >= chance || in < 0 || in >= len_ms)
+      return -1;
+   return in;
+}
+
+/* 15x6 flying saucer, lights chasing */
+static void pix16_ch_ufo(pix16_t *pix, int x, int y, int ms)
+{
+   int k;
+   pix16_fill(pix, x + 5, y,     5, 1, pix->conv(0xFFA8F0FF));
+   pix16_fill(pix, x + 4, y + 1, 7, 1, pix->conv(0xFF70C8F0));
+   pix16_fill(pix, x + 1, y + 2, 13, 1, pix->conv(0xFFB8B8C8));
+   pix16_fill(pix, x,     y + 3, 15, 1, pix->conv(0xFF8C8C9C));
+   pix16_fill(pix, x + 2, y + 4, 11, 1, pix->conv(0xFF5A5A68));
+   for (k = 0; k < 4; k++)
+      pix16_fill(pix, x + 2 + k * 3, y + 3, 1, 1,
+            ((ms / 120 + k) & 3) == 0 ? pix->conv(0xFFFFF070)
+                                      : pix->conv(0xFFE04040));
+   if ((ms / 200) & 1)
+      pix16_fill(pix, x + 7, y + 5, 1, 1, pix->conv(0xFFA8F0FF));
+}
+
+/* 11x8 treasure chest; the lid lifts and it sparkles */
+static void pix16_ch_chest(pix16_t *pix, int x, int y, int s)
+{
+   uint16_t edge = pix->colors[PIX16_C_J_EDGE];
+   uint16_t wood = pix->conv(0xFFA05A28);
+   uint16_t gold = pix->colors[PIX16_C_J_GOLD];
+   int lift      = s > 900 && s < 4800 ? 2 : 0;
+   pix16_fill(pix, x, y + 3, 11, 5, edge);
+   pix16_fill(pix, x + 1, y + 4, 9, 3, wood);
+   pix16_fill(pix, x + 5, y + 4, 1, 2, gold);
+   pix16_fill(pix, x, y - lift, 11, 3, edge);
+   pix16_fill(pix, x + 1, y + 1 - lift, 9, 1, wood);
+   pix16_fill(pix, x + 1, y + 2 - lift, 9, 1, gold);
+   if (lift)
+   {
+      int ph = (s - 900) % 900;
+      pix16_fill(pix, x + 1, y + 3, 9, 1, pix->conv(0xFFFFF0A0));
+      pix16_sparkle(pix, x + 3 + ph / 150, y - 4 - ph / 200,
+            ph < 300 ? 1 : ph < 600 ? 2 : 1);
+   }
+}
+
+/* 9x8 jack-o'-lantern, its face flickering */
+static void pix16_ch_pumpkin(pix16_t *pix, int x, int y, int ms)
+{
+   uint16_t o    = pix->conv(0xFFF08020);
+   uint16_t glow = ((ms / 90) % 7) ? pix->conv(0xFFFFE070)
+                                   : pix->conv(0xFFF0B040);
+   pix16_fill(pix, x + 4, y, 1, 2, pix->conv(0xFF408030));
+   pix16_fill(pix, x + 1, y + 2, 7, 6, o);
+   pix16_fill(pix, x, y + 3, 9, 4, o);
+   pix16_fill(pix, x + 2, y + 3, 1, 1, glow);
+   pix16_fill(pix, x + 6, y + 3, 1, 1, glow);
+   pix16_fill(pix, x + 2, y + 5, 5, 1, glow);
+   pix16_fill(pix, x + 3, y + 6, 1, 1, glow);
+   pix16_fill(pix, x + 5, y + 6, 1, 1, glow);
+}
+
+/* Rare moments and special days, drawn over everything */
+static void pix16_charm_events(pix16_t *pix)
+{
+   int ms   = pix16_ch_ms();
+   int W    = PIX16_FB_WIDTH, H = PIX16_FB_HEIGHT;
+   bool night = pix->ch_hour >= 21 || pix->ch_hour < 5;
+   unsigned r;
+   int in;
+
+   /* shooting star, now and then at night */
+   if (night && (in = pix16_ch_event(pix, 1, 20000, 45, 650, &r)) >= 0)
+   {
+      int sx = W / 3 + (int)(r % (unsigned)(W * 2 / 3));
+      int sy = 4 + (int)((r >> 5) % (unsigned)(H / 4));
+      int k;
+      sx -= in * 150 / 650;
+      sy += in * 60 / 650;
+      for (k = 0; k < 10; k++)
+         pix16_fill(pix, sx + k * 2, sy - k * 4 / 5, 1, 1,
+               k < 2 ? pix->conv(0xFFFFFFFF)
+               : k < 5 ? pix->conv(0xFFC8E8FF) : pix->bg_ramp[6]);
+      if (in > 500)
+         pix16_sparkle(pix, sx, sy, 1);
+   }
+
+   /* the alien's ship crosses the top of the screen */
+   if ((in = pix16_ch_event(pix, 2, 240000, 60, 5200, &r)) >= 0)
+   {
+      int ux = -16 + (W + 32) * in / 5200;
+      if (r & 1)
+         ux = W - ux - 15;
+      pix16_ch_ufo(pix, ux, 2 + pix16_ch_tri(in, 900, 1) + 1, ms);
+   }
+
+   /* a treasure chest by the guide line */
+   if ((in = pix16_ch_event(pix, 3, 200000, 50, 5600, &r)) >= 0)
+   {
+      int cx = (r & 1) ? W - PIX16_SAFE - 14 : PIX16_SAFE + 34;
+      pix16_ch_chest(pix, cx, H - PIX16_SAFE - 8, in);
+   }
+
+   if (pix->seasons == PIX16_SEASONS_OFF)
+      return;
+
+   /* New Year's Eve: fireworks around midnight */
+   if (     (pix->ch_month == 12 && pix->ch_mday == 31 && pix->ch_hour == 23)
+         || (pix->ch_month == 1 && pix->ch_mday == 1 && pix->ch_hour == 0)
+         )
+   {
+      static const uint32_t fc[5] = { 0xFFFF5050, 0xFFFFD040, 0xFF60E070,
+         0xFF60A0FF, 0xFFF070F0 };
+      int k, b;
+      for (b = 0; b < 3; b++)
+      {
+         int burst  = ms / 900 + b * 7;
+         int ph     = (ms + b * 300) % 900;
+         unsigned q = pix16_ch_hash((unsigned)burst * 97U + (unsigned)b);
+         int fx     = 30 + (int)(q % (unsigned)(W - 60));
+         int fy     = 20 + (int)((q >> 8) % (unsigned)(H / 2));
+         int rad    = ph * 22 / 900;
+         uint16_t c = pix->conv(fc[q % 5]);
+         if (ph > 750)
+            continue;
+         for (k = 0; k < 12; k++)
+         {
+            static const int8_t dx[12] = { 10, 9, 5, 0, -5, -9, -10, -9, -5, 0, 5, 9 };
+            static const int8_t dy[12] = { 0, 5, 9, 10, 9, 5, 0, -5, -9, -10, -9, -5 };
+            pix16_fill(pix, fx + dx[k] * rad / 10, fy + dy[k] * rad / 10
+                  + ph * ph / 90000, 1 + (ph < 300), 1 + (ph < 300), c);
+         }
+      }
+   }
+
+   /* the week of Halloween: jack-o'-lanterns in the corner */
+   if (pix->ch_month == 10 && pix->ch_mday >= 24)
+   {
+      pix16_ch_pumpkin(pix, W - PIX16_SAFE - 9, H - PIX16_SAFE - 8, ms);
+      pix16_ch_pumpkin(pix, W - PIX16_SAFE - 21, H - PIX16_SAFE - 8, ms + 300);
+   }
+}
+
+/* A rainbow over the Rain backdrop, once in a while */
+static void pix16_ch_rainbow_arc(pix16_t *pix, int x0, int y0, int w, int h)
+{
+   static const uint32_t bands[6] = { 0xFFE04848, 0xFFF0A040, 0xFFF0E060,
+      0xFF60C860, 0xFF5090F0, 0xFF9060D8 };
+   unsigned r;
+   int in = pix16_ch_event(pix, 4, 180000, 60, 12000, &r);
+   int cx = PIX16_FB_WIDTH / 2, cy = PIX16_FB_HEIGHT + 20;
+   int R  = PIX16_FB_WIDTH / 2 + 10;
+   int fade, b, x, y;
+   if (in < 0 || pix->background != PIX16_BACKGROUND_RAIN)
+      return;
+   fade = in < 2000 ? in * 256 / 2000 : in > 10000 ? (12000 - in) * 256 / 2000 : 256;
+   for (b = 0; b < 6; b++)
+   {
+      uint16_t c = pix->conv(bands[b]);
+      int rr     = R - b * 3;
+      for (x = -rr; x <= rr; x++)
+      {
+         int dy = (int)sqrtf((float)(rr * rr - x * x));
+         int px = cx + x, k;
+         for (k = 0; k < 3; k++)
+         {
+            y = cy - dy + k;
+            /* dithered in and out */
+            if ((int)pix16_bayer4[y & 3][px & 3] * 16 < fade)
+               pix16_bg_plot(pix, px, y, c, x0, y0, x0 + w, y0 + h);
+         }
+      }
+   }
+}
+
+/* The game is about to start: a glow and a ring of sparkles from the
+ * glove */
+static void pix16_charm_launch_burst(pix16_t *pix, int s)
+{
+   int k;
+   int rad = s * 46 / PIX16_CH_LAUNCH_MS;
+   static const int8_t dx[8] = { 10, 7, 0, -7, -10, -7, 0, 7 };
+   static const int8_t dy[8] = { 0, 7, 10, 7, 0, -7, -10, -7 };
+   for (k = 0; k < 8; k++)
+      pix16_sparkle(pix, pix->ch_launch_x + dx[k] * rad / 10,
+            pix->ch_launch_y + dy[k] * rad / 10,
+            s < PIX16_CH_LAUNCH_MS / 3 ? 2 : s < PIX16_CH_LAUNCH_MS * 2 / 3 ? 3 : 1);
+   if (s < 120)
+      pix16_sparkle(pix, pix->ch_launch_x, pix->ch_launch_y, 3);
+}
+
+/* Idle a long time on the systems: the cursor tours the tiles */
+static void pix16_charm_attract(pix16_t *pix)
+{
+   struct menu_state *menu_st = menu_state_get_ptr();
+   retro_time_t now           = menu_driver_get_current_time();
+   size_t d;
+   if (     (int)((now - pix->ch_input_t0) / 1000) < PIX16_CH_ATTRACT_MS
+         || pix->grid_count < 2)
+      return;
+   if (now - pix->ch_attract_t < (retro_time_t)PIX16_CH_ATTRACT_STEP * 1000)
+      return;
+   pix->ch_attract_t = now;
+   for (d = 0; d < pix->grid_count; d++)
+      if (pix->grid_map[d] == menu_st->selection_ptr)
+         break;
+   menu_st->selection_ptr = pix->grid_map[(d + 1) % pix->grid_count];
+   pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+}
+
 static void pix16_render(void *data, unsigned dims, bool is_idle)
 {
    pix16_t *pix               = (pix16_t*)data;
@@ -9428,6 +10665,43 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
    if (!pix || !pix->fb)
       return;
    pix16_load_settings(pix);
+   pix16_charm_tick(pix);
+
+   /* the load ripple has played: load the state and go back in */
+   if (     pix->ch_load_pending
+         && menu_driver_get_current_time() - pix->ch_load_t0
+            >= (retro_time_t)PIX16_CH_LOAD_MS * 1000)
+   {
+      settings_t *settings      = config_get_ptr();
+      pix->ch_load_pending      = false;
+      settings->ints.state_slot = pix->ch_load_slot;
+      command_event(CMD_EVENT_LOAD_STATE, NULL);
+      command_event(CMD_EVENT_RESUME, NULL);
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return;
+   }
+
+   /* the launch ceremony has played: start the game as the RUN window
+    * would have */
+   if (     pix->ch_launch_pending
+         && menu_driver_get_current_time() - pix->ch_launch_t0
+            >= (retro_time_t)PIX16_CH_LAUNCH_MS * 1000)
+   {
+      size_t idx             = pix->ch_launch_idx;
+      file_list_t *gl        = pix16_selection_buf();
+      pix->ch_launch_pending = false;
+      if (gl && idx < gl->size && gl->list[idx].type == FILE_TYPE_RPL_ENTRY)
+      {
+         pix->pending_slot   = pix->ch_launch_slot;
+         pix->flags         |= PIX16_FLAG_AUTO_RUN;
+         pix->auto_run_depth = pix16_stack_depth() + 1;
+         menu_state_get_ptr()->selection_ptr = idx;
+         pix16_get_entry(pix, idx, false);
+         generic_menu_entry_action(pix, &pix->entry, idx, MENU_ACTION_OK);
+      }
+      pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+      return;
+   }
 
    /* first run: the question comes up over the first thing drawn,
     * a first-run asset prompt included */
@@ -9873,6 +11147,35 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
             pix->popc_active = false;
       }
       pix16_transition_overlay(pix, quick);
+      if (pix16_charm_on(pix) && !quick && !pix->tr_active)
+      {
+         retro_time_t now = menu_driver_get_current_time();
+         bool calm        = !pix->wiz.open && !pix->quit_confirm
+               && !pix->game_menu_open && !pix->arcade_open;
+         int bw           = 23 * PIX16_GLYPH_W;
+         int bx           = (PIX16_FB_WIDTH - bw) / 2;
+         int by           = PIX16_FB_HEIGHT - PIX16_SAFE - 19;
+         int s;
+         pix16_charm_season(pix);
+         pix16_charm_events(pix);
+         if (calm && at_root && tab == PIX16_TAB_LISTS)
+            pix16_charm_attract(pix);
+         if (calm || pix->ch_launch_pending)
+            pix16_charm_mascot(pix);
+         if (pix->ch_launch_pending)
+            pix16_charm_launch_burst(pix,
+                  (int)((now - pix->ch_launch_t0) / 1000));
+         pix->rec_on = false;
+         if (pix->ch_secret_t0
+               && (s = (int)((now - pix->ch_secret_t0) / 1000)) < PIX16_CH_BOX_MS)
+            pix16_charm_status_box(pix, bx, by, bw, msg_hash_to_str(
+                  pix->ch_rainbow ? MSG_PIX16_SECRET_ON : MSG_PIX16_SECRET_OFF),
+                  s, false);
+         else if (pix->ch_welcome_t0
+               && (s = (int)((now - pix->ch_welcome_t0) / 1000)) < PIX16_CH_BOX_MS)
+            pix16_charm_status_box(pix, bx, by, bw,
+                  msg_hash_to_str(MSG_PIX16_WELCOME_BACK), s, false);
+      }
       pix->rec_on = false;
       memcpy(pix->last, pix->rec, sizeof(pix16_rect_t) * pix->rec_n);
       pix->last_n = pix->rec_n;
@@ -9888,9 +11191,20 @@ static void pix16_render(void *data, unsigned dims, bool is_idle)
 
    if (!string_is_empty(pix->msg))
    {
+      uint32_t hash = 5381;
+      const char *c;
+      for (c = pix->msg; *c; c++)
+         hash = hash * 33 + (unsigned char)*c;
+      if (hash != pix->ch_msg_hash)
+      {
+         pix->ch_msg_hash = hash;
+         pix->ch_msg_t0   = menu_driver_get_current_time();
+      }
       pix16_draw_messagebox(pix, pix->msg);
       pix->msg[0] = '\0';
    }
+   else
+      pix->ch_msg_hash = 0;
    /* the first-run question sits over whatever the frame shows */
    if (pix->screen_prompt)
       pix16_draw_screen_prompt(pix, pix->theme == PIX16_THEME_JRPG);
@@ -9992,6 +11306,7 @@ static void *pix16_init(void **userdata, bool video_is_threaded)
    pix = (pix16_t*)calloc(1, sizeof(*pix));
    if (!pix)
       goto error;
+   pix->ch_tod = -2;   /* no time-of-day tint worked out yet */
 
    pix->fb = (uint16_t*)calloc(PIX16_FB_MAX_W * PIX16_FB_MAX_H,
          sizeof(uint16_t));
@@ -10536,6 +11851,14 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
 {
    pix16_t *pix = (pix16_t*)userdata;
 
+   if (pix)
+   {
+      /* the launch ceremony is playing: the game is on its way */
+      if (pix->ch_launch_pending)
+         return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
+      pix16_charm_input(pix, action);
+   }
+
    /* the launch swirl owns the screen until it hands over */
    if (pix && pix->swirl_active)
       return generic_menu_entry_action(userdata, entry, i, MENU_ACTION_NOOP);
@@ -10690,6 +12013,21 @@ static int pix16_menu_entry_action(void *userdata, menu_entry_t *entry,
          {
             size_t idx          = pix->game_menu_idx;
             pix->game_menu_open = false;
+            if (pix16_charm_on(pix))
+            {
+               /* a glow and a burst of sparkles, then the game starts */
+               pix->ch_launch_pending = true;
+               pix->ch_launch_t0      = menu_driver_get_current_time();
+               pix->ch_launch_idx     = idx;
+               pix->ch_launch_slot    = (pix->game_menu_sel == 1)
+                                      ? pix->game_menu_slot : PIX16_SLOT_NONE;
+               pix->ch_launch_x       = pix->ch_trail_x[0] + 6;
+               pix->ch_launch_y       = pix->ch_trail_y[0] + 4;
+               pix16_sfx(PIX16_SFX_OK);
+               pix->flags |= PIX16_FLAG_FORCE_REDRAW;
+               return generic_menu_entry_action(userdata, entry, i,
+                     MENU_ACTION_NOOP);
+            }
             pix->pending_slot   = (pix->game_menu_sel == 1)
                                 ? pix->game_menu_slot : PIX16_SLOT_NONE;
             pix->flags         |= PIX16_FLAG_AUTO_RUN;
