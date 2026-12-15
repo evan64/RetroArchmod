@@ -11,7 +11,7 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
-TARGET := retroarch_switch
+TARGET := pix16
 
 DEBUG                  ?= 0
 WHOLE_ARCHIVE_LINK      = 0
@@ -131,7 +131,7 @@ INCLUDES :=	include
 EXEFS_SRC := exefs_src
 #ROMFS := switch/romfs
 
-APP_TITLE := RetroArch
+APP_TITLE := pix16
 APP_VERSION := $(RARCH_VERSION)
 APP_AUTHOR := libretro Team
 APP_ICON := pkg/libnx/retroarch.jpg

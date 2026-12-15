@@ -249,7 +249,7 @@ static void get_first_valid_core(char *path_return, size_t len)
 
    path_return[0] = '\0';
 
-   if ((dir = opendir(SD_PREFIX "/retroarch/cores")))
+   if ((dir = opendir(SD_PREFIX "/pix16/cores")))
    {
       size_t ext_len = strlen(extension);
       while ((ent = readdir(dir)))
@@ -261,7 +261,7 @@ static void get_first_valid_core(char *path_return, size_t len)
          if (   name_len > ext_len
              && !strcmp(ent->d_name + name_len - ext_len, extension))
          {
-            size_t _len = strlcpy(path_return, SD_PREFIX "/retroarch/cores", len);
+            size_t _len = strlcpy(path_return, SD_PREFIX "/pix16/cores", len);
             _len += strlcpy_lit(path_return + _len,
                   "/",
                   len           - _len);
@@ -282,11 +282,11 @@ static void frontend_switch_get_env(
 #if defined(HAVE_LOGGER)
    logger_init();
 #elif defined(HAVE_FILE_LOGGER)
-   retro_main_log_file_init(SD_PREFIX "/retroarch-log.txt", false);
+   retro_main_log_file_init(SD_PREFIX "/pix16-log.txt", false);
 #endif
 #endif
 
-   fill_pathname_basedir(g_defaults.dirs[DEFAULT_DIR_PORT], SD_PREFIX "/retroarch/retroarch_switch.nro", sizeof(g_defaults.dirs[DEFAULT_DIR_PORT]));
+   fill_pathname_basedir(g_defaults.dirs[DEFAULT_DIR_PORT], SD_PREFIX "/pix16/pix16.nro", sizeof(g_defaults.dirs[DEFAULT_DIR_PORT]));
 
    fill_pathname_join(g_defaults.dirs[DEFAULT_DIR_CORE], g_defaults.dirs[DEFAULT_DIR_PORT],
                       "cores", sizeof(g_defaults.dirs[DEFAULT_DIR_CORE]));

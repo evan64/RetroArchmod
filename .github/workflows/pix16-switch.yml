@@ -62,12 +62,12 @@ jobs:
           set -e
           if [ -f core_name ]; then
             make -f Makefile.libnx -j"$(getconf _NPROCESSORS_ONLN)"
-            mkdir -p out/retroarch/cores
-            mv retroarch_switch.nro "out/retroarch/cores/$(cat core_name).nro"
+            mkdir -p out/pix16/cores
+            mv pix16.nro "out/pix16/cores/$(cat core_name).nro"
           else
             make -f Makefile.libnx -j"$(getconf _NPROCESSORS_ONLN)" HAVE_STATIC_DUMMY=1
-            mkdir -p out/switch
-            mv retroarch_switch.nro out/switch/retroarch_pix16.nro
+            mkdir -p out/switch/pix16
+            mv pix16.nro out/switch/pix16/pix16.nro
           fi
 
       - uses: actions/upload-artifact@v4
@@ -92,22 +92,23 @@ jobs:
       - name: Package zip
         run: |
           set -e
-          mkdir -p sd/retroarch/assets/pix16 sd/retroarch/assets/xmb/dot-art/png
+          mkdir -p sd/pix16/assets/pix16 sd/pix16/assets/xmb/dot-art/png
           cp media/pix16/boot_logo.png media/pix16/boot_logo_shine.png \
-            sd/retroarch/assets/pix16/
-          cp media/pix16/dot-art/png/*.png sd/retroarch/assets/xmb/dot-art/png/
+            sd/pix16/assets/pix16/
+          cp media/pix16/dot-art/png/*.png sd/pix16/assets/xmb/dot-art/png/
           cat > sd/README-pix16-switch.txt <<'EOF'
-          RetroArch with the pix16 menu (pix16 build 45) for a modded Switch.
+          pix16: RetroArch with the pix16 menu (pix16 build 45) for a
+          modded Switch, as its own install.
 
-          Copy switch/ and retroarch/ to the root of the SD card. This adds
-          switch/retroarch_pix16.nro next to any RetroArch you have, and
-          replaces the listed cores in retroarch/cores with builds that
-          include pix16. Back up retroarch/cores first to go back.
+          Copy switch/ and pix16/ to the root of the SD card. pix16 keeps
+          everything in /pix16 (settings, cores, saves, playlists) and
+          shows as "pix16" in the Homebrew Menu. An existing RetroArch in
+          /retroarch and /switch is left alone.
 
-          Launch retroarch_pix16 from the Homebrew Menu, opened by holding R
-          while starting a game (full memory; the Album applet has too little
-          for most cores). Then Settings > Drivers > Menu > pix16, and restart
-          RetroArch. Cores not in this zip still show the stock menu in game.
+          Open the Homebrew Menu by holding R while starting a game (full
+          memory; the Album applet has too little for most cores) and
+          start pix16; it opens in the pix16 menu.
+          BIOS files go in /pix16/cores/system.
           EOF
           cd sd && find . -type f | sort && zip -r ../RetroArch-pix16-switch.zip .
 
