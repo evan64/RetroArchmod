@@ -1709,8 +1709,14 @@ static int pix16_root_tab(void)
 
 static bool pix16_content_running(void)
 {
+#if defined(HAVE_STATIC_DUMMY)
+   /* the linked-in dummy is not the dummy core type, and a build with
+    * it hands content to another executable */
+   return false;
+#else
    return    !retroarch_ctl(RARCH_CTL_IS_DUMMY_CORE, NULL)
          && (runloop_state_get_ptr()->flags & RUNLOOP_FLAG_CORE_RUNNING);
+#endif
 }
 
 /* Same approach as MaterialUI/XMB: relabel the root of the stack,
