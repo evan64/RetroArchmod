@@ -95,6 +95,9 @@ else
   HAVE_OZONE = 0
 endif
 
+# pix16 draws in software, like RGUI
+HAVE_PIX16 = 1
+
 include Makefile.common
 BLACKLIST :=
 
