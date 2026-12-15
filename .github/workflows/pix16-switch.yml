@@ -29,9 +29,9 @@ jobs:
           - core: snes9x
             repo: libretro/snes9x
             make: make -C libretro platform=libnx
-          - core: mgba
-            repo: libretro/mgba
-            make: make -f Makefile.libretro platform=libnx
+          - core: gpsp
+            repo: libretro/gpsp
+            make: make platform=libnx
           - core: genesis_plus_gx
             repo: libretro/Genesis-Plus-GX
             make: make -f Makefile.libretro platform=libnx
