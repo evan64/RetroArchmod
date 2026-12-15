@@ -268,8 +268,8 @@
 
 /* To start in Fullscreen, or not. */
 
-#if defined(HAVE_STEAM) || defined(DINGUX) || defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
-/* Start in fullscreen mode for Steam and Dingux
+#if defined(HAVE_STEAM) || defined(DINGUX) || defined(SWITCH) || defined(__WINRT__) || defined(WINAPI_FAMILY) && WINAPI_FAMILY == WINAPI_FAMILY_PHONE_APP
+/* Start in fullscreen mode for Steam, Dingux, Switch,
  * WinRT and Winapi Family builds */
 #define DEFAULT_FULLSCREEN true
 #else
