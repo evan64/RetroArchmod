@@ -11,7 +11,7 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
-TARGET := pix16
+TARGET := retroarch_switch
 
 DEBUG                  ?= 0
 WHOLE_ARCHIVE_LINK      = 0
